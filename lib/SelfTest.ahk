@@ -982,12 +982,48 @@ TestInputProfilesAndMenu(profiles, config, failures) {
     menuProbe.Rules := RuleEngine(config, profiles.Logger)
     menuProbe.Startup := {IsEnabled: (*) => false}
     menuWindow := Map("hwnd", 100, "exe", "probe.exe", "mode", "window", "identityKey", "probe")
+    menuProbe.CurrentWindow := menuWindow
     tray := TrayMenuController(menuProbe)
+    originalPolicies := config.AppInputPolicies
     try {
-        tray.Build({window: menuWindow, actual: Map("profile", usId), desired: Map(), rule: Map(), cached: false})
+        tray.Build(menuProbe.ResolveMenuPolicy({window: menuWindow, actual: Map("profile", usId), cached: false}))
         AssertTest(DllCall("user32\GetMenuItemCount", "Ptr", A_TrayMenu.Handle, "Int") > 10,
             "Tray builds the complete native menu from a captured target", failures)
+        config.AppInputPolicies := originalPolicies.Clone()
+        policy := Map("autoSwitch", "0", "autoMemory", "1", "force", "1")
+        config.AppInputPolicies["probe.exe"] := policy
+        context := {window: menuWindow, actual: Map("profile", legacyId, "imeOpen", "1"), cached: true}
+        tip := tray.FormatIconTip(menuProbe.ResolveMenuPolicy(context))
+        AssertTest(InStr(tip, "（中文）（最近检测）") && InStr(tip, "probe.exe")
+            && InStr(tip, "切入时：跟随 Windows")
+            && InStr(tip, "自动切换 关 · 自动记忆 开（暂无记录） · 强制保持 暂停"),
+            "Tray status distinguishes enabled memory from an existing record and paused enforcement", failures)
+
+        policy["autoSwitch"] := "1"
+        saved := Map("profile", usId, "source", "learned")
+        menuProbe.SessionStates["100"] := saved
+        menuProbe.SetEnforcedTarget(menuWindow, saved)
+        tip := tray.FormatIconTip(menuProbe.ResolveMenuPolicy(context))
+        AssertTest(InStr(tip, "强制目标：自动记忆") && InStr(tip, "自动记忆 开（暂停学习） · 强制保持 开"),
+            "Tray status identifies the enforced target and suspended learning", failures)
+        policy["force"] := "0"
+        menuProbe.SetEnforcedTarget(menuWindow, saved)
+        tip := tray.FormatIconTip(menuProbe.ResolveMenuPolicy(context))
+        AssertTest(InStr(tip, "切入时：自动记忆") && InStr(tip, "自动记忆 开 · 强制保持 关"),
+            "Remembered input remains the entry target without enforcement", failures)
+
+        policy["autoMemory"] := "0"
+        policy["force"] := "1"
+        menuProbe.SetEnforcedTarget(menuWindow, Map())
+        tip := tray.FormatIconTip(menuProbe.ResolveMenuPolicy(context))
+        AssertTest(InStr(tip, "切入时：跟随 Windows") && InStr(tip, "自动记忆 关（记录保留） · 强制保持 无目标"),
+            "Tray status shows saved memory is unused and force has no target", failures)
+        context.window["packageFamily"] := Format("{:150}", "Fixture") "_Publisher"
+        tip := tray.FormatIconTip(menuProbe.ResolveMenuPolicy(context))
+        AssertTest(StrLen(tip) <= 127 && InStr(tip, "（中文）") && InStr(tip, "`n自动切换"),
+            "Tray tooltip keeps the input mode and policy line when a name is long", failures)
     } finally {
+        config.AppInputPolicies := originalPolicies
         A_TrayMenu.Delete()
         tray.Dispose()
     }
@@ -1399,6 +1435,7 @@ class InputRestorationProbe extends KeyPersonaApp {
         this.Logger := logger
         this.ShuttingDown := false
         this.ObserveOnly := false
+        this.InputPolicyRefreshNeeded := false
         this.PollPeriod := config.IdlePollMs
         this.Actual := actual
         this.CurrentWindow := Map("hwnd", 100, "exe", "probe.exe")
@@ -1428,7 +1465,7 @@ class InputRestorationProbe extends KeyPersonaApp {
             "focused", MapGet(this.Actual, "focused", true))
     }
 
-    ReadState(windowInfo, focus := unset, enforcedTarget := unset, desiredState := unset) {
+    ReadState(windowInfo, focus := unset, enforcedTarget := unset, desiredState := unset, refreshProfiles := true) {
         this.StateReads += 1
         if IsSet(focus) && focus["hwnd"] != this.Actual["focusHwnd"]
             return Map()

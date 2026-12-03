@@ -11,6 +11,7 @@ class TrayMenuController {
         this.LastLeftClick := 0
         this.TrayMessageCallback := ObjBindMethod(this, "OnTrayMessage")
         this.ShowMenuCallback := ObjBindMethod(this, "ShowMenu")
+        this.RefreshIconTipCallback := ObjBindMethod(this, "RefreshIconTip")
         this.RegisterIconCallback := ObjBindMethod(this, "EnsureIcon")
         this.TaskbarCreatedCallback := ObjBindMethod(this, "OnTaskbarCreated")
         this.TaskbarCreated := 0
@@ -19,7 +20,7 @@ class TrayMenuController {
 
     Start() {
         OnMessage(TrayMenuController.NOTIFY_ICON, this.TrayMessageCallback)
-        A_IconTip := AppInfo.Name
+        A_IconTip := this.FormatIconTip(this.App.ResolveMenuPolicy({window: Map(), waiting: false}))
         if !A_IsCompiled && FileExist(A_ScriptDir "\" AppInfo.IconFile)
             TraySetIcon(A_ScriptDir "\" AppInfo.IconFile)
         this.TaskbarCreated := DllCall("user32\RegisterWindowMessageW", "WStr", "TaskbarCreated", "UInt")
@@ -63,11 +64,8 @@ class TrayMenuController {
 
     Build(context) {
         window := context.window
-        rule := context.rule
-        desired := context.desired
         exe := WindowIdentity.AppSelectorFor(window)
         appName := WindowIdentity.AppLabel(window)
-        forced := this.App.Config.IsAppInputForced(exe)
         tray := A_TrayMenu
         tray.Delete()
         tray.Add("自动切换（全局）", ObjBindMethod(this.App, "ToggleEnabled"))
@@ -89,10 +87,16 @@ class TrayMenuController {
             status := "当前：" appName " · " this.ShortState(state)
                 . (context.cached ? "（最近检测）" : "")
             this.AddStatus(tray, status)
-            target := !this.App.CanSwitch(window) ? "自动切换已停用" : desired.Count
-                ? this.ShortState(desired) "（" this.SourceLabel(MapGet(desired, "source", ""), rule) "）"
-                : "跟随 Windows"
-            this.AddStatus(tray, "进入时：" target)
+            entry := this.FormatTarget(context.desired, context.rule)
+            hold := context.forceTarget.Count ? this.FormatTarget(context.forceTarget, context.rule) : ""
+            if hold != "" && hold == entry
+                this.AddStatus(tray, "切入并保持：" entry)
+            else {
+                this.AddStatus(tray, "切入时：" entry)
+                if hold != ""
+                    this.AddStatus(tray, "强制目标：" hold)
+            }
+            this.AddStatus(tray, "当前应用：" this.FormatPolicy(context))
         } else {
             this.AddStatus(tray, context.waiting ? "当前窗口：正在等待就绪" : "当前窗口：无可管理窗口")
         }
@@ -138,7 +142,7 @@ class TrayMenuController {
             tray.Add(appLabel, (*) => 0)
             tray.Disable(appLabel)
         } else {
-            tray.Add(appLabel, this.BuildAppInputMenu(window, exe, forced, desired))
+            tray.Add(appLabel, this.BuildAppInputMenu(context, exe))
         }
         punctuationKey := exe "|" this.App.Config.PunctuationRevision
         if punctuationKey != this.PunctuationKey {
@@ -153,7 +157,7 @@ class TrayMenuController {
         memoryMenu.Add("清除当前窗口的自动记忆", ObjBindMethod(this.App, "ClearCurrentRecord", window))
         memoryMenu.Add("清除失效记忆…", ObjBindMethod(this.App.Cleanup, "Show", "memory"))
         memoryMenu.Add("清除所有自动记忆…", ObjBindMethod(this.App, "ClearAllRecords"))
-        if !window.Count || !this.App.HasWindowMemory(window)
+        if !context.hasMemory
             memoryMenu.Disable("清除当前窗口的自动记忆")
         tray.Add("记忆管理", memoryMenu)
         tray.Add("打开配置文件", ObjBindMethod(this, "OpenConfig"))
@@ -247,18 +251,18 @@ class TrayMenuController {
         return label
     }
 
-    BuildAppInputMenu(window, exe, forced, target) {
+    BuildAppInputMenu(context, exe) {
+        window := context.window
         settings := Menu()
         settings.Add("自动记忆", this.BuildInputOverrideMenu(exe, "autoMemory"))
         settings.Add("自动切换", this.BuildInputOverrideMenu(exe, "autoSwitch"))
         forceLabel := "强制保持目标输入法"
         settings.Add(forceLabel, ObjBindMethod(this.App, "ToggleAppForce", exe))
-        if forced {
+        if context.forced {
             settings.Check(forceLabel)
-            if !this.App.Config.ResolveAppInputOption(exe, "autoSwitch")
-                label := "强制保持暂停（此应用的自动切换已关闭）"
-            else
-                label := "强制目标：" (target.Count ? this.ShortState(target) : "请设置默认输入法规则")
+            label := context.forceTarget.Count ? "强制目标：" this.FormatTarget(context.forceTarget, context.rule)
+                : !context.switching ? "强制保持暂停（自动切换已关闭）"
+                : !HasKnownProfile(context.desired) ? "强制保持暂无可用目标" : "强制保持待生效"
             this.AddStatus(settings, label)
         }
         if WindowIdentity.CanIsolateInstallation(window) {
@@ -410,7 +414,7 @@ class TrayMenuController {
             return "自动记忆"
         if source = "rule" {
             if MapGet(rule, "stateName", "") = "@global"
-                return "窗口跟随全局"
+                return "规则跟随全局"
             return MapGet(rule, "scope", "") = "window" ? "用户规则" : "应用规则"
         }
         return "全局默认"
@@ -427,10 +431,70 @@ class TrayMenuController {
         return mode = "" ? name : name "（" mode "）"
     }
 
+    FormatTarget(target, rule, sourceFirst := false) {
+        if !HasKnownProfile(target)
+            return "跟随 Windows"
+        state := this.ShortState(target)
+        source := this.SourceLabel(MapGet(target, "source", ""), rule)
+        return sourceFirst ? source " · " state : state "（" source "）"
+    }
+
+    FormatPolicy(context) {
+        switching := "自动切换 " (context.switching ? "开" : "关")
+        remembering := context.remembering ? "开" : "关"
+        if !context.window.Count
+            return "全局 · " switching " · 自动记忆 " remembering
+        if context.remembering
+            remembering .= context.forceTarget.Count ? "（暂停学习）" : context.hasMemory ? "" : "（暂无记录）"
+        else if context.hasMemory
+            remembering .= "（记录保留）"
+        forced := !context.forced ? "关" : !context.switching ? "暂停"
+            : context.forceTarget.Count ? "开" : HasKnownProfile(context.desired) ? "待生效" : "无目标"
+        return switching " · 自动记忆 " remembering " · 强制保持 " forced
+    }
+
+    FormatIconTip(context) {
+        policy := this.FormatPolicy(context)
+        window := context.window
+        if !window.Count
+            return (context.waiting ? "当前窗口正在等待就绪" : "无可管理窗口") "`n" policy
+        current := this.ShortState(context.actual) (context.cached ? "（最近检测）" : "")
+            . " · " WindowIdentity.AppLabel(window)
+        holding := context.forceTarget.Count
+        target := (holding ? "强制目标：" : "切入时：")
+            . this.FormatTarget(holding ? context.forceTarget : context.desired, context.rule, true)
+        current := TrayMenuController.CleanTipLine(current)
+        target := TrayMenuController.CleanTipLine(target)
+        ; Keep the policy line and the start of both input lines within the native limit.
+        available := 125 - StrLen(policy)
+        currentLimit := Min(StrLen(current), Max(available - StrLen(target), Floor(available / 2)))
+        return TrayMenuController.FitTipLine(current, currentLimit) "`n"
+            . TrayMenuController.FitTipLine(target, available - currentLimit) "`n" policy
+    }
+
+    static CleanTipLine(line) {
+        line := RegExReplace(line, "[\r\n\t]+", " ")
+        return VerCompare(A_OSVersion, "10.0.22000") < 0 ? StrReplace(line, "&", "&&&") : line
+    }
+
+    static FitTipLine(line, limit) {
+        return StrLen(line) <= limit ? line : SubStr(line, 1, limit - 1) "…"
+    }
+
+    RefreshIconTip() {
+        tip := this.FormatIconTip(this.App.ResolveMenuPolicy(this.App.CaptureMenuContext(false)))
+        if !(A_IconTip == tip)
+            A_IconTip := tip
+    }
+
     OnTrayMessage(wParam, lParam, message, receiverHwnd) {
         if (receiverHwnd != A_ScriptHwnd)
             return
         eventCode := lParam & 0xFFFF
+        if eventCode = 0x0200 { ; WM_MOUSEMOVE over the notification icon.
+            SetTimer(this.RefreshIconTipCallback, -60)
+            return
+        }
         if (eventCode != 0x0202 && eventCode != 0x0205 && eventCode != 0x007B
             && eventCode != 0x0400 && eventCode != 0x0401)
             return
@@ -492,6 +556,7 @@ class TrayMenuController {
         if this.TaskbarCreated
             OnMessage(this.TaskbarCreated, this.TaskbarCreatedCallback, 0)
         try SetTimer(this.RegisterIconCallback, 0)
+        try SetTimer(this.RefreshIconTipCallback, 0)
         try SetTimer(this.ShowMenuCallback, 0)
         try this.About.Dispose()
     }

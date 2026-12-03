@@ -360,13 +360,14 @@ class KeyPersonaApp {
         return {state: merged, changed: changed}
     }
 
-    ReadState(windowInfo, focus := unset, enforcedTarget := unset, desiredState := unset) {
+    ReadState(windowInfo, focus := unset, enforcedTarget := unset, desiredState := unset, refreshProfiles := true) {
         if !IsSet(focus)
             focus := this.Identity.GetForegroundFocus(windowInfo)
         if !focus.Count || !focus["focused"] || !this.Identity.IsForegroundFocus(windowInfo, focus)
             return Map()
-        profile := this.Profiles.Read(windowInfo, focus)
-        this.SyncDiscoveredProfiles()
+        profile := this.Profiles.Read(windowInfo, focus, refreshProfiles)
+        if refreshProfiles
+            this.SyncDiscoveredProfiles()
         if (HasKnownProfile(profile)
             && !this.Profiles.Catalog.Has(StrLower(MapGet(profile, "profile", "")))) {
             profile["profile"] := MapGet(profile, "langId", "0000") ":unknown"
@@ -407,7 +408,7 @@ class KeyPersonaApp {
         return this.SyncDiscoveredProfiles(true)
     }
 
-    CaptureMenuContext() {
+    CaptureMenuContext(refreshProfiles := true) {
         foreground := DllCall("user32\GetForegroundWindow", "Ptr")
         pending := Map()
         windowInfo := foreground ? this.Identity.Resolve(foreground, &pending) : Map()
@@ -431,15 +432,24 @@ class KeyPersonaApp {
         if windowInfo.Count {
             this.ReuseSessionIdentity(windowInfo, MapGet(this.SessionWindows, windowInfo["hwnd"] "", Map()))
             if !transient
-                actual := this.ReadState(windowInfo)
+                actual := this.ReadState(windowInfo,,,, refreshProfiles)
         }
         return {window: windowInfo, actual: actual, cached: cached, waiting: pending.Count > 0}
     }
 
     ResolveMenuPolicy(context) {
         windowInfo := context.window
-        context.rule := windowInfo.Count ? this.MatchRule(windowInfo) : Map()
-        context.desired := windowInfo.Count ? this.SelectDesiredState(windowInfo, context.rule) : Map()
+        context.switching := windowInfo.Count ? this.CanSwitch(windowInfo) : this.Config.Enabled
+        context.remembering := windowInfo.Count ? this.CanRemember(windowInfo) : this.Config.AutoMemory
+        context.hasMemory := windowInfo.Count && this.HasWindowMemory(windowInfo)
+        context.forced := windowInfo.Count && this.Config.IsAppInputForced(WindowIdentity.AppSelectorFor(windowInfo))
+        resolveTarget := windowInfo.Count && context.switching
+        context.rule := resolveTarget ? this.MatchRule(windowInfo) : Map()
+        context.desired := resolveTarget ? this.SelectDesiredState(windowInfo, context.rule) : Map()
+        context.forceTarget := context.forced && context.switching && !this.InputPolicyRefreshNeeded
+            && KeyPersonaApp.IsSameTopLevelWindow(windowInfo, this.CurrentWindow)
+            && MapGet(windowInfo, "identityKey", "") = MapGet(this.CurrentWindow, "identityKey", "")
+            ? this.Enforcement.Target : Map()
         return context
     }
 
