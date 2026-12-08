@@ -307,7 +307,8 @@ class InputProfiles {
                     if (active.Count && (active["substituteHkl"] = hkl
                         || (active["langId"] = langId && !active["substituteHkl"]
                             && InputProfiles.KeyboardLayoutId(hkl) = candidate["layoutId"]))) {
-                        return Map()
+                        ; A keyboard layout can carry the active TSF profile in the same language.
+                        return MapGet(this.Catalog, StrLower(active["id"]), Map())
                     }
                     break
                 }

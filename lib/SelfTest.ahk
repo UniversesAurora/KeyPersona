@@ -893,6 +893,7 @@ class ClassIdentityProbe extends WindowIdentity {
 }
 
 TestInputProfilesAndMenu(profiles, config, failures) {
+    TestActiveTipOnCarrier(profiles.Logger, failures)
     legacyId := "0804:E0200804"
     usId := "0409:00000409"
     japaneseId := "0411:{03B5835F-F03C-411B-9CE2-AA23E1171E36}{A76C93D9-5523-4E90-AAFA-4DB112F9AC76}"
@@ -1030,6 +1031,48 @@ TestInputProfilesAndMenu(profiles, config, failures) {
     AssertTest(InputRestoration.HasKnownModeMismatch(Map("kind", "ime", "imeOpen", "1"), Map("imeOpen", "0"))
         && !InputRestoration.HasKnownModeMismatch(Map("kind", "ime", "imeOpen", "unknown"), Map("imeOpen", "0")),
         "Legacy mode restoration writes only known differences", failures)
+}
+
+TestActiveTipOnCarrier(logger, failures) {
+    carrier := "0804:00000804"
+    alternate := "0804:00010804"
+    activeId := "0804:{E7EA138E-69F8-11D7-A6EA-00065B844310}{E7EA138F-69F8-11D7-A6EA-00065B844311}"
+    otherId := "0804:{1CB3BC1A-2FD4-4668-B5C5-646329DD489F}{1E552381-07D8-4DB8-B086-65EF69BC9965}"
+    probe := ActiveTipProbe([carrier, alternate, activeId, otherId], logger)
+    active := probe.ActiveProfile
+    active["id"] := activeId
+    AssertTest(MapGet(probe.ResolveProfileForLanguage(0x0804, 0x08040804), "id", "") = activeId,
+        "An enabled active TSF profile resolves a shared language carrier", failures)
+    AssertTest(MapGet(probe.ResolveProfileForLanguage(0x0804, 0x00010804), "id", "") = alternate,
+        "A plain carrier report does not override a different layout of the same language", failures)
+    active["substituteHkl"] := 0x00010804
+    AssertTest(MapGet(probe.ResolveProfileForLanguage(0x0804, 0x00010804), "id", "") = activeId,
+        "An exact TSF substitute layout identifies the enabled active profile", failures)
+    AssertTest(MapGet(probe.ResolveProfileForLanguage(0x0804, 0x08040804), "id", "") = carrier,
+        "A different TSF substitute layout does not override the current keyboard layout", failures)
+    active["id"] := "0804:{11111111-1111-1111-1111-111111111111}{22222222-2222-2222-2222-222222222222}"
+    active["substituteHkl"] := 0
+    AssertTest(!probe.ResolveProfileForLanguage(0x0804, 0x08040804).Count,
+        "A TSF profile missing from the enabled catalog does not resolve a shared carrier", failures)
+    probe.ActiveProfile := Map()
+    AssertTest(MapGet(probe.ResolveProfileForLanguage(0x0804, 0x08040804), "id", "") = carrier,
+        "The configured keyboard layout is still recognized when no TSF profile is active", failures)
+}
+
+class ActiveTipProbe extends InputProfiles {
+    __New(ids, logger) {
+        this.Logger := logger
+        this.Revision := 0
+        catalog := Map()
+        for id in ids
+            catalog[StrLower(id)] := this.ParseProfile(id)
+        this.SetCatalog(catalog)
+        this.ActiveProfile := Map("id", "", "langId", 0x0804, "substituteHkl", 0)
+    }
+
+    GetActiveProfile() {
+        return this.ActiveProfile
+    }
 }
 
 TestInputChangeKeys(failures) {

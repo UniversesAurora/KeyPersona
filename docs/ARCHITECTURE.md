@@ -124,7 +124,7 @@ KeyPersona 在以下时机重新枚举当前用户启用的输入法：
 
 ### 5.2 读取
 
-KeyPersona 用 `GetKeyboardLayout` 读取前台焦点线程的 HKL。旧式 IME 按准确的布局句柄匹配。TSF 输入法结合活动 profile、语言和替代布局判断。键盘布局与 TSF 证据冲突时返回未知。临时语言 ID 只在有可匹配的布局句柄时解析，持久化使用输入源的登记标识。持久化保存 TSF 完整标识或 `LANGID:KLID`。
+KeyPersona 用 `GetKeyboardLayout` 读取前台焦点线程的 HKL。旧式 IME 按准确的布局句柄匹配。TSF 输入法结合活动 profile、语言和替代布局判断。当已启用的活动 TSF profile 与准确的替代布局或同语言的基础布局匹配时，使用具体的 TSF profile。信息有冲突且无法确认时返回未知。临时语言 ID 只在有可匹配的布局句柄时解析，持久化保存 TSF 完整标识或 `LANGID:KLID`。
 
 对微信输入法和兼容 IME，内部模式通过 `ImmGetDefaultIMEWnd` 和 `WM_IME_CONTROL` 读取。普通采样主要读取开闭模式。日语输入法、显式配置转换或句子模式的输入源，以及正在观察这些已知模式的窗口，会额外读取模式标志。在已验证的 Windows Terminal 场景中，`ImmGetContext` 可能返回空，而 default IME window 仍能读写 open status，因此实现不能只依赖 `ImmGetContext`。
 
